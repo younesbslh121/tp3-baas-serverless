@@ -1,0 +1,12 @@
+{
+  "name": "tp3-course-enrollment",
+  "version": "1.0.0",
+  "description": "TP 3 - BaaS et Serverless : Inscription aux cours (Supabase)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify:auth": "node --env-file=.env scripts/verify-auth.mjs",
+    "verify:rls": "node --env-file=.env scripts/verify-rls.mjs",
+    "web": "node --env-file=.env scripts/serve-web.mjs"
+  }
+}

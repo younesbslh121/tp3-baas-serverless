@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TP 3 — Inscription aux cours (Supabase BaaS & Serverless)</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, sans-serif; color: #1f2937; background: #f8fafc; }
+    body { max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { margin-bottom: 0.25rem; }
+    .subtitle { color: #64748b; margin-top: 0; margin-bottom: 1.5rem; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1.25rem; margin-bottom: 1.25rem; }
+    .row { display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; }
+    input { padding: 0.5rem 0.7rem; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.95rem; }
+    button { padding: 0.5rem 0.9rem; border: none; border-radius: 6px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+    button.secondary { background: #475569; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.75rem; }
+    th, td { text-align: left; padding: 0.6rem; border-bottom: 1px solid #e2e8f0; }
+    .badge { display: inline-block; padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .pending { background: #fef3c7; color: #92400e; }
+    .confirmed { background: #dcfce7; color: #166534; }
+    .rejected { background: #fee2e2; color: #991b1b; }
+    .msg { padding: 0.65rem 0.9rem; border-radius: 6px; margin-bottom: 1rem; display: none; }
+    .msg.ok { display: block; background: #dcfce7; color: #166534; }
+    .msg.err { display: block; background: #fee2e2; color: #991b1b; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Inscription aux cours</h1>
+  <p class="subtitle">TP 3 — BaaS (Supabase Auth + Postgres RLS) &amp; Serverless</p>
+
+  <div id="feedback" class="msg"></div>
+
+  <section id="auth-section" class="card">
+    <h2>Connexion étudiant</h2>
+    <form id="login-form" class="row">
+      <input id="email" type="email" placeholder="alice@inpt.ac.ma" required />
+      <input id="password" type="password" placeholder="Mot de passe" required />
+      <button type="submit">Se connecter</button>
+    </form>
+  </section>
+
+  <section id="app-section" class="hidden">
+    <div class="card row" style="justify-content: space-between;">
+      <div>Connecté en tant que <strong id="user-email"></strong></div>
+      <div class="row">
+        <button id="refresh-btn" type="button" class="secondary">Rafraîchir</button>
+        <button id="logout-btn" type="button" class="secondary">Déconnexion</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Liste des cours</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Code</th>
+            <th>Cours</th>
+            <th>Places occupées</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody id="courses-body"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>Mes inscriptions</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Cours</th>
+            <th>Statut</th>
+            <th>Détail</th>
+          </tr>
+        </thead>
+        <tbody id="enrollments-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <script type="module">
+    import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+    const feedbackEl = document.getElementById('feedback');
+    const authSection = document.getElementById('auth-section');
+    const appSection = document.getElementById('app-section');
+    const userEmailEl = document.getElementById('user-email');
+    const coursesBody = document.getElementById('courses-body');
+    const enrollmentsBody = document.getElementById('enrollments-body');
+
+    function showMsg(text, isError = false) {
+      feedbackEl.textContent = text;
+      feedbackEl.className = `msg ${isError ? 'err' : 'ok'}`;
+    }
+
+    const cfgRes = await fetch('/config.json');
+    const { supabaseUrl, supabaseAnonKey } = await cfgRes.json();
+    const supabase = createClient(supabaseUrl, supabaseAnonKey);
+
+    let currentUser = null;
+    let pollTimer = null;
+
+    async function loadData() {
+      if (!currentUser) return;
+
+      const [{ data: courses, error: cErr }, { data: enrollments, error: eErr }] = await Promise.all([
+        supabase.from('courses').select('id, code, title, description, capacity, confirmed_count').order('code'),
+        supabase.from('enrollments').select('id, course_id, status, rejection_reason, created_at, courses(code, title)').order('created_at', { ascending: false }),
+      ]);
+
+      if (cErr) return showMsg(cErr.message, true);
+      if (eErr) return showMsg(eErr.message, true);
+
+      const enrolledCourseIds = new Set((enrollments || []).map((e) => e.course_id));
+
+      coursesBody.innerHTML = '';
+      for (const c of courses || []) {
+        const tr = document.createElement('tr');
+        const already = enrolledCourseIds.has(c.id);
+        const full = c.confirmed_count >= c.capacity;
+        tr.innerHTML = `
+          <td><strong>${c.code}</strong></td>
+          <td>${c.title}<br/><small style="color:#64748b">${c.description}</small></td>
+          <td>${c.confirmed_count} / ${c.capacity}${full ? ' <span class="badge rejected">Complet</span>' : ''}</td>
+          <td></td>
+        `;
+        const btn = document.createElement('button');
+        btn.textContent = already ? 'Déjà demandé' : "S'inscrire";
+        btn.disabled = already;
+        btn.addEventListener('click', () => enroll(c.id, c.code));
+        tr.lastElementChild.appendChild(btn);
+        coursesBody.appendChild(tr);
+      }
+
+      enrollmentsBody.innerHTML = '';
+      let hasPending = false;
+      for (const enr of enrollments || []) {
+        if (enr.status === 'pending') hasPending = true;
+        const tr = document.createElement('tr');
+        const courseLabel = enr.courses ? `${enr.courses.code} — ${enr.courses.title}` : enr.course_id;
+        tr.innerHTML = `
+          <td>${courseLabel}</td>
+          <td><span class="badge ${enr.status}">${enr.status}</span></td>
+          <td>${enr.rejection_reason || (enr.status === 'confirmed' ? 'Inscription confirmée' : 'En attente de validation serverless...')}</td>
+        `;
+        enrollmentsBody.appendChild(tr);
+      }
+
+      if (enrollments?.length === 0) {
+        enrollmentsBody.innerHTML = '<tr><td colspan="3" style="color:#64748b">Aucune inscription pour le moment.</td></tr>';
+      }
+
+      // Rafraichit automatiquement tant qu'une inscription est en attente de la fonction serverless
+      clearTimeout(pollTimer);
+      if (hasPending) {
+        pollTimer = setTimeout(loadData, 2000);
+      }
+    }
+
+    async function enroll(courseId, code) {
+      const { error } = await supabase.from('enrollments').insert({
+        student_id: currentUser.id,
+        course_id: courseId,
+        status: 'pending',
+      });
+      if (error) {
+        showMsg(`Erreur d'inscription (${code}) : ${error.message}`, true);
+      } else {
+        showMsg(`Demande d'inscription enregistrée pour ${code} (statut: pending).`);
+        await loadData();
+      }
+    }
+
+    function updateSessionUI(session) {
+      currentUser = session?.user || null;
+      if (currentUser) {
+        authSection.classList.add('hidden');
+        appSection.classList.remove('hidden');
+        userEmailEl.textContent = currentUser.email;
+        loadData();
+      } else {
+        authSection.classList.remove('hidden');
+        appSection.classList.add('hidden');
+        clearTimeout(pollTimer);
+      }
+    }
+
+    document.getElementById('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('email').value.trim();
+      const password = document.getElementById('password').value;
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) return showMsg(`Connexion refusée : ${error.message}`, true);
+      showMsg(`Connecté : ${data.user.email}`);
+      updateSessionUI(data.session);
+    });
+
+    document.getElementById('logout-btn').addEventListener('click', async () => {
+      await supabase.auth.signOut();
+      showMsg('Déconnecté.');
+      updateSessionUI(null);
+    });
+
+    document.getElementById('refresh-btn').addEventListener('click', loadData);
+
+    const { data: { session } } = await supabase.auth.getSession();
+    updateSessionUI(session);
+  </script>
+</body>
+</html>

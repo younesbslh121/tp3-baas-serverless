@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+*.zip
+.supabase/
+rapport/
+Rapport_TP3_BaaS_Serverless_Complet/
